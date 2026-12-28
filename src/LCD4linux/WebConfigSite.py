@@ -397,7 +397,7 @@ class LCD4linuxConfigweb(resource.Resource):
 						elif _a.find(".xmlType") > 0:
 							if _a.find(".xmlLCDType") > 0:
 								xmlRead()
-								if xmlDelete(1) or xmlDelete(2) or xmlDelete(3):
+								if any((xmlDelete(1), xmlDelete(2), xmlDelete(3))):
 									L4log("removed old Skindata")
 									xmlWrite()
 							if xmlSkin():

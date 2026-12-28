@@ -87,7 +87,7 @@
 	<screen name="webradioFSdisplay" position="fill">
 		<panel name="SummaryTemplate" />
 	</screen>
-<!--webradio YANP-->
+<!--webradio YAMP-->
 	<screen name="YampLCDScreen" position="fill">
 		<panel name="SummaryTemplate" />
 	</screen>

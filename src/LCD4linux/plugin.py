@@ -11,10 +11,6 @@
 #########################################################################################################
 
 # PYTHON IMPORTS
-# Note: icalendar, mutagen and requests are not imported here but in the functions that
-# use them. Importing them takes several seconds on a slow receiver, and this file is
-# loaded while Enigma2 starts, so the time would be added to every start although these
-# packages are only needed for single elements (calendar, cover, downloads).
 from base64 import b64encode
 from calendar import Calendar, monthrange, weekheader, month_name
 from colorsys import rgb_to_hls, hls_to_rgb
@@ -32,7 +28,7 @@ from io import BytesIO
 from json import loads
 from math import pi, floor, cos, isclose
 from locale import getlocale, setlocale, LC_ALL
-from os import remove, mkdir, rename, system, stat, symlink
+from os import remove, mkdir, rename, stat, symlink
 from os.path import exists, islink, isdir, realpath, isfile, join, normpath, basename, getmtime, dirname, splitext
 from PIL import Image, ImageFont, ImageDraw, ImageColor, ImageEnhance
 from poplib import POP3_SSL, POP3
@@ -40,9 +36,11 @@ from queue import Queue
 from random import shuffle, choice
 from re import findall, sub
 from shutil import disk_usage
+from shlex import split
 from socket import setdefaulttimeout
 from socketserver import ThreadingMixIn
 from struct import unpack
+from subprocess import DEVNULL, run
 from sys import modules
 from textwrap import TextWrapper, wrap
 from threading import Thread
@@ -50,6 +48,7 @@ from time import strftime, strptime, localtime, mktime, time, sleep, timezone, a
 from traceback import format_exc, print_stack
 from twisted.internet.reactor import callInThread, callFromThread
 from twisted.internet.threads import deferToThread
+from typing import cast
 from unicodedata import normalize
 from urllib.parse import quote, urlparse, urlunparse
 from urllib.request import urlopen, Request, urlretrieve
@@ -97,6 +96,9 @@ from .utils import getIPTVProvider, getAudio
 from .ymc import YMC
 
 # DEPENDING IMPORTS & GLOBALS & INITIALIZATION
+L4L_show_old = Screen.show
+VIDEO_EXTENSIONS = (".mp4", ".mkv", ".ts", ".avi", ".mpg", ".mv4", ".m4v", ".vob", ".divx")
+AUDIO_EXTENSIONS = (".mp3", ".aac", ".m4a", ".ogg", ".opus", ".wma", ".flac", ".wav", ".aiff", ".aif")
 CrashFile = "/tmp/L4Lcrash.txt"
 pngutil = None
 try:
@@ -271,7 +273,7 @@ Brief1 = Queue()
 Brief2 = Queue()
 Brief3 = Queue()
 MJPEG = ["0123", Queue(), Queue(), Queue()]
-MJPEGserver: list[object | None] = [None, None, None, None]
+MJPEGserver: list[HTTPServer | None] = [None, None, None, None]
 MJPEGreader = [0, 0, 0, 0]
 MJPEGrun = [0, 0, 0, 0]
 CPUtotal = 0
@@ -499,7 +501,10 @@ LCD4linux.MJPEGMode = ConfigSelection(choices=[("001", "001"), ("011", "011"), (
 LCD4linux.MJPEGHeader = ConfigSelection(choices=[("0", _("normal")), ("1", _("reduced"))], default="1")
 LCD4linux.MJPEGCycle = ConfigSelectionNumber(1, 10, 1, default=2)
 LCD4linux.MJPEGRestart = ConfigYesNo(default=True)
-LCD4linux.Streaming = ConfigSelection(choices=[("0", _("Auto")), ("1", _("On")), ("2", _("Media"))], default="0")
+LCD4linux.StreamFromTV = ConfigSelection(choices=[("0", _("On")), ("1", _("Media"))], default="0")
+LCD4linux.StreamFromRadio = ConfigSelection(choices=[("0", _("On")), ("1", _("Media"))], default="1")
+LCD4linux.VideoStream = ConfigSelection(choices=[("0", _("On")), ("1", _("Media"))], default="0")
+LCD4linux.AudioStream = ConfigSelection(choices=[("0", _("On")), ("1", _("Media"))], default="1")
 LCD4linux.WebIfRefresh = ConfigSelectionNumber(1, 60, 1, default=3)
 LCD4linux.WebIfType = ConfigSelection(choices=[("0", _("Javascript")), ("01", _("Javascript no Refresh")), ("1", _("Reload"))], default="0")
 LCD4linux.WebIfInitDelay = ConfigYesNo(default=False)
@@ -2901,6 +2906,8 @@ def queryBlue(ip, pingTimeout, soco, socoIp, running):
 			info = soco.getStatus() or {}
 			result["info"] = info
 			image = info.get("image", "")
+			if not isinstance(image, str):
+				image = ""
 			result["image"] = f"{soco.baseUrl}{image[1:]}" if image.startswith("/") else image
 	except Exception:
 		result["error"] = format_exc()
@@ -2984,7 +2991,7 @@ def GetTempSensor():
 			if usable:
 				return ts
 		except Exception:
-			L4logE("Error Temp: ", ts)
+			L4logE("no Temp found: ", ts)
 	return ""
 
 
@@ -2998,7 +3005,7 @@ def ICSdownloads():
 	if (len(ICSlist) == 0 and LCD4linux.CalPlanerFS.value is False) or ICSdownrun is True:
 		PICcal = None
 		return
-	from icalendar import vDatetime, Calendar as iCalendar  # Imported here, see the note at the top of the file.
+	from icalendar import vDatetime, Calendar as iCalendar
 	ICSdownrun = True
 	ICS.clear()
 	if LCD4linux.CalPlanerFS.value is True:
@@ -3205,7 +3212,7 @@ def L4L_replacement_Screen_show(self):
 				OSDon = 0
 				if getFB2(False):
 					setFB2("1")
-	Screen.L4L_show_old(self)
+	L4L_show_old(self)
 
 
 def find_dev(Anzahl, idVendor, idProduct):
@@ -4313,7 +4320,7 @@ def getHTMLwww(fn, url):
 
 
 def url_get(url, params, method, API):
-	from requests import post, get  # Imported here, see the note at the top of the file.
+	from requests import post, get
 	headers = {}
 	headers["Authorization"] = f"Bearer {API}"
 	if method == 'POST':
@@ -4434,6 +4441,9 @@ def xmlDelete(Num):
 			if xmlList[i].startswith(f"<!--L4L{Num:02d}-"):
 				delON = False
 			del xmlList[i]
+			if delON is False:
+				while i < len(xmlList) and not xmlList[i].strip():
+					del xmlList[i]
 		else:
 			i += 1
 	return isDelete
@@ -4455,19 +4465,7 @@ def xmlRead():
 			while len(xmlList[-1]) < 2 and len(xmlList) > 1:
 				del xmlList[-1]
 	else:
-		sli = xmlReadData()
-		aw, ah = 0, 0
-		ttt = [0]
-		for i in sli[0]:
-			ttt = LCD4linux.xmlLCDType.value.split("x")
-			aw, ah = 0, 0
-			if LCD4linux.xmlLCDType.value == "96x64":
-				i = i.replace("\">", "\" id=\"2\">")
-			if getFB2(False):
-				if "PixmapLcd4linux" in i:
-					i = i.replace("0,0", "10,13")
-				aw, ah = 10, 171
-		xmlList = ["\n".join(sli[0]).replace("$w$", str(int(ttt[0]) + aw)).replace("$h$", str(int(ttt[1]) + ah)), "</skin>"]
+		xmlList = ["<skin>"] + xmlBaseData() + ["</skin>"]
 
 
 def xmlReadData():
@@ -4483,6 +4481,59 @@ def xmlReadData():
 	return sld
 
 
+def xmlBaseData():
+	base = xmlReadData()[0]
+	if base and base[0].strip() == "<skin>":
+		base = base[1:]
+	width, height = map(int, LCD4linux.xmlLCDType.value.split("x"))
+	if getFB2(False):
+		width += 10
+		height += 171
+	result = []
+	for line in base:
+		if getFB2(False) and "PixmapLcd4linux" in line:
+			line = line.replace("0,0", "10,13")
+		if LCD4linux.xmlLCDType.value == "96x64":
+			line = line.replace('">', '" id="2">')
+		result.append(line.replace("$w$", str(width)).replace("$h$", str(height)))
+	return result
+
+
+def xmlDeleteBaseData():
+	global xmlList
+	changed = False
+	i = 0
+	while i < len(xmlList):
+		if '<screen name="SummaryTemplate"' not in xmlList[i]:
+			i += 1
+			continue
+		start = i
+		end = i
+		while end < len(xmlList) and "</screen>" not in xmlList[end]:
+			end += 1
+		block = xmlList[start:end + 1]
+		if end < len(xmlList) and any("PixmapLcd4linux" in line for line in block):
+			del xmlList[start:end + 1]
+			while start < len(xmlList) and not xmlList[start].strip():
+				del xmlList[start]
+			changed = True
+		else:
+			i = end + 1
+	for i, line in enumerate(xmlList):
+		if 'name="L4LOriginalSummaryTemplate"' in line:
+			xmlList[i] = line.replace('name="L4LOriginalSummaryTemplate"', 'name="SummaryTemplate"')
+			changed = True
+	return changed
+
+
+def xmlInsertBaseData(base):
+	global xmlList
+	for i, line in enumerate(xmlList):
+		if '<screen name="SummaryTemplate"' in line:
+			xmlList[i] = line.replace('name="SummaryTemplate"', 'name="L4LOriginalSummaryTemplate"')
+	xmlList[-1:-1] = base
+
+
 def xmlWrite():
 	if len(xmlList) > 1:
 		L4log("write SkinData")
@@ -4492,37 +4543,26 @@ def xmlWrite():
 
 
 def xmlSkin():
-	if LCD4linux.xmlType01.value is False and LCD4linux.xmlType02.value is False and LCD4linux.xmlType03.value is False:
-		rmFile(join(LCD4enigma2config, "skin_user.xml"))
-		return True
-	change = False
 	xmlRead()
-	if xmlList[-1].find("/skin") == -1:
+	original = list(xmlList)
+	if not xmlList or xmlList[-1].find("/skin") == -1:
 		L4log("Error xmlSkin")
 		return False
+	enabled = [
+		(1, LCD4linux.xmlType01.value is True),
+		(2, LCD4linux.xmlType02.value is True),
+		(3, LCD4linux.xmlType03.value is True),
+	]
 	sli = xmlReadData()
-	xf = xmlFind(1)
-	if xf == -1 and LCD4linux.xmlType01.value is True:
-		change = True
-		xmlInsert(sli[1])
-	elif xf >= 0 and LCD4linux.xmlType01.value is False:
-		change = True
-		# ok = xmlDelete(1)
-	xf = xmlFind(2)
-	if xf == -1 and LCD4linux.xmlType02.value is True:
-		change = True
-		xmlInsert(sli[2])
-	elif xf >= 0 and LCD4linux.xmlType02.value is False:
-		change = True
-		# ok = xmlDelete(2)
-	xf = xmlFind(3)
-	if xf == -1 and LCD4linux.xmlType03.value is True:
-		change = True
-		xmlInsert(sli[3])
-	elif xf >= 0 and LCD4linux.xmlType03.value is False:
-		change = True
-		# ok = xmlDelete(3)
-	return change
+	for num, _active in enabled:
+		xmlDelete(num)
+	xmlDeleteBaseData()
+	if any(active for _num, active in enabled):
+		xmlInsertBaseData(xmlBaseData())
+		for num, active in enabled:
+			if active:
+				xmlInsert(sli[num])
+	return xmlList != original
 
 
 class RunShell:
@@ -4530,8 +4570,12 @@ class RunShell:
 		global ShellRunning
 		ShellRunning = True
 		L4log("Shell", cmd)
-		system(f"{cmd} >/dev/null 2>&1")
-		ShellRunning = False
+		try:
+			run(split(cmd), stdout=DEVNULL, stderr=DEVNULL, check=False)
+		except OSError as error:
+			L4log("Shell Error", str(error))
+		finally:
+			ShellRunning = False
 
 	def cmdFinished(self):
 		global ShellRunning
@@ -4549,7 +4593,7 @@ def TFTCheck(Force, SetMode=""):
 	if isfile(f"{LCD4bin}tft-bmp-mode.sh") is True and isfile(f"{LCD4bin}tft-dream-mode.sh") is True:
 		CurTFT = isfile(f"{LCD4etc}grautec/settings/takeownership")
 		L4logE(f"TFT mode... {CurTFT}")
-		if LCD4linux.LCDType1.value[0] == "4" or LCD4linux.LCDType2.value[0] == "4" or LCD4linux.LCDType3.value[0] == "4" and SetMode != "DREAM":
+		if (LCD4linux.LCDType1.value[0] == "4" or LCD4linux.LCDType2.value[0] == "4" or LCD4linux.LCDType3.value[0] == "4") and SetMode != "DREAM":
 			L4logE("TFT enabled")
 			if AktTFT != "BMP" or Force is True or SetMode == "BMP":
 				i = 10
@@ -4923,7 +4967,7 @@ def getPage(link, success, fail=None, headers=None, params=None, timeout=(3.05, 
 	if "User-Agent" not in headers:
 		headers["User-Agent"] = AGENT
 	link = link.replace("\n", "").replace(" ", "%20")
-	from requests import get, exceptions  # Imported here, see the note at the top of the file.
+	from requests import get, exceptions
 	try:
 		response = get(link, headers=headers, params=params, timeout=timeout)
 		response.raise_for_status()
@@ -4935,7 +4979,7 @@ def getPage(link, success, fail=None, headers=None, params=None, timeout=(3.05, 
 
 def downloadPage(link, file, success, fail=None):
 	link = link.replace("\n", "").replace(" ", "%20")
-	from requests import get, exceptions  # Imported here, see the note at the top of the file.
+	from requests import get, exceptions
 	try:
 		response = get(link, timeout=(3.05, 6))
 		response.raise_for_status()
@@ -4952,8 +4996,12 @@ class GrabOSD:
 		global GrabRunning
 		GrabRunning = True
 		L4logE("Grab Run")
-		system(f"{cmd} >/dev/null 2>&1")
-		self.cmdFinished()
+		try:
+			run(split(cmd), stdout=DEVNULL, stderr=DEVNULL, check=False)
+		except OSError as error:
+			L4logE("Grab Error", str(error))
+		finally:
+			self.cmdFinished()
 
 	def cmdFinished(self):
 		global GrabRunning
@@ -4986,15 +5034,15 @@ def InitWebIF():
 			L4log(f"WebIf-Wait {int((20 - i) / 2)} s")
 			sleep(5)
 		from Plugins.Extensions.WebInterface.WebChilds.Toplevel import addExternalChild
-		from twisted.web import static
+		from twisted.web import resource, static
 		from .WebSite import LCD4linuxweb, LCD4linuxwebView
 		from .WebConfigSite import LCD4linuxConfigweb
 		L4log("Child to WebIf...")
 		root = static.File(f"{TMP}lcd4linux")
-		root.putChild(b"", LCD4linuxweb())
-		root.putChild(b"view", LCD4linuxwebView())
-		root.putChild(b"config", LCD4linuxConfigweb())
-		root.putChild(b"data", static.File(LCD4data[:-1]))
+		root.putChild(b"", cast(resource.IResource, LCD4linuxweb()))
+		root.putChild(b"view", cast(resource.IResource, LCD4linuxwebView()))
+		root.putChild(b"config", cast(resource.IResource, LCD4linuxConfigweb()))
+		root.putChild(b"data", cast(resource.IResource, static.File(LCD4data[:-1])))
 		if isfile(join(LCD4enigma2plugin, "Extensions/LCD4linux/WebInterface/web/external.xml")):
 			try:
 				addExternalChild(("lcd4linux", root, "LCD4linux", Version, True))
@@ -5634,7 +5682,7 @@ class LCDscreenSwitch(Screen):
 		self.close(True, self.session)
 
 
-class LCDdisplayConfig(ConfigListScreen, Screen):
+class LCDdisplayConfig(ConfigListScreen, Screen):  # pyright: ignore[reportIncompatibleMethodOverride]
 	skin = ""
 
 	def __init__(self, session, args=0):
@@ -5701,7 +5749,7 @@ class LCDdisplayConfig(ConfigListScreen, Screen):
 		self.Aktuell = " "
 		self.LastSelect = "   "
 		self.LastSelectT = ""
-		self.SaveisMediaPlayer = isMediaPlayer
+		self.SaveIsMediaPlayer = isMediaPlayer
 		self.list = []
 		self.mtime1 = 0.0
 		self.mtime2 = 0.0
@@ -6108,7 +6156,10 @@ class LCDdisplayConfig(ConfigListScreen, Screen):
 			self.list1.append(getConfigListEntry(_("MJPEG Cycle"), LCD4linux.MJPEGCycle))
 			self.list1.append(getConfigListEntry(_("MJPEG Restart on Error"), LCD4linux.MJPEGRestart))
 			self.list1.append(getConfigListEntry(_("MJPEG Header Mode"), LCD4linux.MJPEGHeader))
-			self.list1.append(getConfigListEntry(_("Show Streams '4097; 5001...5003' in Mode"), LCD4linux.Streaming))
+			self.list1.append(getConfigListEntry(_("Show uniquely identified Video Streams '4097; 5001...5003' in mode"), LCD4linux.VideoStream))
+			self.list1.append(getConfigListEntry(_("Show uniquely identified Audio Streams '4097; 5001...5003' in mode"), LCD4linux.AudioStream))
+			self.list1.append(getConfigListEntry(_("Show unclear Streams '4097; 5001...5003' from 'TV state' in mode"), LCD4linux.StreamFromTV))
+			self.list1.append(getConfigListEntry(_("Show unclear Streams '4097; 5001...5003' from 'Radio state' in mode"), LCD4linux.StreamFromRadio))
 			self.list1.append(getConfigListEntry(_("Sonos IP"), LCD4linux.SonosIP))
 			self.list1.append(getConfigListEntry(_("Sonos Ping Timeout [ms]"), LCD4linux.SonosPingTimeout))
 			self.list1.append(getConfigListEntry(_("Sonos Play Check"), LCD4linux.SonosCheckTimer))
@@ -8560,7 +8611,7 @@ class LCDdisplayConfig(ConfigListScreen, Screen):
 			callInThread(MJPEG_restart)
 		if LCD4linux.xmlLCDType.isChanged():
 			xmlRead()
-			if xmlDelete(1) or xmlDelete(2) or xmlDelete(3):
+			if any((xmlDelete(1), xmlDelete(2), xmlDelete(3))):
 				L4log("removed old Skindata")
 				xmlWrite()
 			xmlClear()
@@ -8617,7 +8668,7 @@ class LCDdisplayConfig(ConfigListScreen, Screen):
 			x[1].save()
 		ConfigMode = False
 		ConfigStandby = False
-		isMediaPlayer = self.SaveisMediaPlayer
+		isMediaPlayer = self.SaveIsMediaPlayer
 		LCD4linux.save()
 		LCD4linux.saveToFile(LCD4config)
 		ConfTimeCheck()
@@ -8657,7 +8708,7 @@ class LCDdisplayConfig(ConfigListScreen, Screen):
 		self.close(True, self.session)
 		ConfigMode = False
 		ConfigStandby = False
-		isMediaPlayer = self.SaveisMediaPlayer
+		isMediaPlayer = self.SaveIsMediaPlayer
 		callInThread(TFTCheck, False)
 
 	def restartGUI(self, answer):
@@ -8707,6 +8758,7 @@ class UpdateStatus(Screen):
 		self.Lchannel_name = None
 		self.Lchannel_name2 = ""
 		self.Lpath = None
+		self.SaveIsMediaPlayer = ""
 		self.Lchannel_num = ""
 		self.Llength = None
 		self.Lposition = None
@@ -11116,9 +11168,8 @@ def LCD4linuxPIC(self):
 			sreffile2 = splitext(sreffile)[0]
 			srefdir = dirname(sreffile)
 			audio = None
-			if sreffile.lower().endswith(".mp3") or sreffile.lower().endswith(".flac"):
+			if sreffile.lower().endswith((".mp3", ".flac")):
 				if not isfile(MP3tmp):
-					# Imported here, see the note at the top of the file.
 					from mutagen.id3 import ID3
 					from mutagen.mp3 import MP3
 					from mutagen.flac import FLAC
@@ -11287,11 +11338,11 @@ def LCD4linuxPIC(self):
 			if self.LsTagTitle is not None:
 				Title = f"{self.LsTagArtist} " if self.LsTagArtist is not None and self.LsTagAlbum is not None and self.LsTagArtist != "" and self.LsTagAlbum != "" else ""
 				Title += self.LsTagTitle
-			Video = Title.endswith(".mpg") or Title.endswith(".vob") or Title.endswith(".avi") or Title.endswith(".divx") or Title.endswith(".mv4") or Title.endswith(".mkv") or Title.endswith(".mp4") or Title.endswith(".ts")
-			isVid = sreffile.endswith(".mpg") or sreffile.endswith(".vob") or sreffile.endswith(".avi") or sreffile.endswith(".divx") or sreffile.endswith(".mv4") or sreffile.endswith(".mkv") or sreffile.endswith(".mp4") or sreffile.endswith(".ts")
+			Video = Title.lower().endswith(VIDEO_EXTENSIONS)
+			isVid = sreffile.lower().endswith(VIDEO_EXTENSIONS)
 			if Title == "" or Video is True:
 				Title = self.LgetName
-				Title = Title.replace(".mpg", "").replace(".vob", "").replace(".avi", "").replace(".divx", "").replace(".mv4", "").replace(".mkv", "").replace(".mp4", "").replace(".ts", "")
+				Title = splitext(Title)[0] if splitext(Title)[1].lower() in VIDEO_EXTENSIONS else Title
 			if cover == "" and isfile(GoogleCover):
 				cover = GoogleCover
 			if ((cover == "" or (cover == GoogleCover and self.oldTitle != Title)) and str(LCD4linux.MPCoverDownload.value) != "0") or self.CoverCount > 0:
@@ -12274,8 +12325,12 @@ def LCD4linuxPIC(self):
 			global GrabTVRunning
 			GrabTVRunning = True
 			L4logE("GrabTV Run")
-			system(f"{cmd} >/dev/null 2>&1")
-			self.cmdFinished()
+			try:
+				run(split(cmd), stdout=DEVNULL, stderr=DEVNULL, check=False)
+			except OSError as error:
+				L4logE("GrabTV Error", str(error))
+			finally:
+				self.cmdFinished()
 
 		def cmdFinished(self):
 			global GrabTVRunning
@@ -13710,7 +13765,6 @@ def LCD4linuxPIC(self):
 				MP3title = ""
 				MP3artist = ""
 				try:
-					# Imported here, see the note at the top of the file.
 					from mutagen.mp3 import MP3
 					from mutagen.easyid3 import EasyID3
 					audio = MP3(sreffile, ID3=EasyID3)
@@ -13726,10 +13780,9 @@ def LCD4linuxPIC(self):
 				Title = self.LgetName
 				if self.LsTagTitle is not None:
 					Title = self.LsTagTitle
-					Video = Title.endswith(".mpg") or Title.endswith(".vob") or Title.endswith(".avi") or Title.endswith(".divx") or Title.endswith(".mv4") or Title.endswith(".mkv") or Title.endswith(".mp4") or Title.endswith(".ts")
-					if Title == "" or Video is True:
+					if Title == "" or Title.lower().endswith(VIDEO_EXTENSIONS) is True:
 						Title = self.LgetName
-						Title = Title.replace(".mpg", "").replace(".vob", "").replace(".avi", "").replace(".divx", "").replace(".mv4", "").replace(".mkv", "").replace(".mp4", "").replace(".ts", "")
+						Title = splitext(Title)[0] if splitext(Title)[1].lower() in VIDEO_EXTENSIONS else Title
 					if Title.find(" ") > 20 or (Title.find(" ") == -1 and len(Title) > 20):
 						Title = Title.replace(".", " ")
 				if ConfigMode is True:
@@ -14977,7 +15030,7 @@ def LCD4linuxPIC(self):
 		sref = self.LsreftoString
 		L4logE("Service    ", sref)
 		L4logE("Service alt", self.ref)
-		if self.ref != sref or (self.SaveisMediaPlayer != isMediaPlayer and not ConfigMode):
+		if self.ref != sref or (self.SaveIsMediaPlayer != isMediaPlayer and not ConfigMode):
 			L4log("Service changed")
 			self.ref = sref
 			if SaveEventListChanged is False:
@@ -14985,7 +15038,7 @@ def LCD4linuxPIC(self):
 					ScreenActive[0] = LCD4linux.ScreenDefault.value
 				LCD4linux.ScreenActive.value = ScreenActive[0]
 				ScreenTime = 0
-			self.SaveisMediaPlayer = isMediaPlayer
+			self.SaveIsMediaPlayer = isMediaPlayer
 			rmFile(MP3tmp)
 #			rmFile(GoogleCover)
 			isMediaPlayer = ""
@@ -15000,30 +15053,37 @@ def LCD4linuxPIC(self):
 				isMediaPlayer, logtext = ("radio", "detected Radio")
 				self.CoverIm = None
 				self.CoverName = ["-", "-"]
-			elif sref.startswith(("4097:0", "5001:0", "5002:0", "5003:0")):
-				if self.Lpath and self.Lpath.startswith("http") and self.Llength and self.Llength[0] == -1:
-					if LCD4linux.Streaming.value == "0":  # autodetect mode?
-						if InfoBar and InfoBar.instance and InfoBar.instance.servicelist:  # current E2 mode: 0=TV, 1=Radio
-							isMediaPlayer, logtext = ("", "detected IP-Videostream") if InfoBar.instance.servicelist.mode == 0 else ("mp3", "detected IP-Audiostream")
-						else:
-							isMediaPlayer, logtext = ("", "detection error: 'InfoBar.instance.servicelist.mode' is not available")
-					else:
-						isMediaPlayer, logtext = ("", "forced mode 'on' by user setting") if LCD4linux.Streaming.value == "1" else ("mp3", "forced mode 'media' by user setting")
+			elif sref.startswith(("4097:0", "5001:0", "5002:0", "5003:0")) and self.Lpath and self.Lpath.startswith("http"):
+				if urlparse(self.Lpath).path.lower().endswith(VIDEO_EXTENSIONS):
+					isMediaPlayer, mode = ("", "On") if LCD4linux.VideoStream.value == "0" else ("mp3", "Media")
+					logtext = f"IP video stream detected; set to '{mode}' mode via user settings"
+				elif urlparse(self.Lpath).path.lower().endswith(AUDIO_EXTENSIONS):
+					isMediaPlayer, mode = ("", "On") if LCD4linux.AudioStream.value == "0" else ("mp3", "Media")
+					logtext = f"IP audio stream detected; set to '{mode}' mode via user settings"
 				else:
-					isMediaPlayer, logtext = ("mp3", "detected VOD-Stream")
+					logtext = "general IP stream detected"
+					if InfoBar and InfoBar.instance and InfoBar.instance.servicelist:
+						if InfoBar.instance.servicelist.mode == 0:
+							isMediaPlayer, mode = ("", "On") if LCD4linux.StreamFromTV.value == "0" else ("mp3", "Media")
+							logtext += f" in 'TV' state; set to '{mode}' mode via user settings"
+						else:
+							isMediaPlayer, mode = ("", "On") if LCD4linux.StreamFromRadio.value == "0" else ("mp3", "Media")
+							logtext += f" in 'Radio' state; set to '{mode}' mode via user settings"
+					else:
+						isMediaPlayer, logtext = "", "detection error: 'InfoBar.instance.servicelist.mode' is not available"
 			elif "0:0:0:0:0:0:0:0:0:" in sref:
 				isMediaPlayer, logtext = ("record", "detected recorded Media")
 			else:
 				self.CoverIm = None
 				self.CoverName = ["-", "-"]
-			L4log(logtext)
 			if isMediaPlayer != "mp3" and isMediaPlayer != "record":
 				rmFile("/tmp/.cover")
 				rmFile("/tmp/.wbrfs_pic")
-			if self.SaveisMediaPlayer != isMediaPlayer:
+			if self.SaveIsMediaPlayer != isMediaPlayer:
 				getBilder()
 				rmFile(PICfritz)
-			L4logE("MP-Mode:", isMediaPlayer or _("no"))
+			L4logE("logtext:", logtext)
+			L4logE("MP-Mode:", isMediaPlayer or "no")
 	QuickList = [[], [], []]
 	Dunkel = ""
 	MAX_W, MAX_H = getResolution(LCD4linux.LCDType1.value, LCD4linux.LCDRotate1.value)
@@ -17530,6 +17590,7 @@ def screenswitch(session, **kwargs):
 def autostart(reason, **kwargs):
 	global session
 	global LCDon
+	global L4L_show_old
 	global SamsungDevice
 	global SamsungDevice2
 	global SamsungDevice3
@@ -17537,7 +17598,7 @@ def autostart(reason, **kwargs):
 	if reason == 0 and "session" in kwargs:
 		session = kwargs["session"]
 		L4log(f"Start {Version} ({L4LElist.getVersion()}), Libusb {USBok}, {TMP}...")
-		Screen.L4L_show_old = Screen.show
+		L4L_show_old = Screen.show
 		Screen.show = L4L_replacement_Screen_show
 		if harddiskmanager.HDDCount() > 0:
 			for hdd in harddiskmanager.HDDList():
@@ -17570,9 +17631,12 @@ def autostart(reason, **kwargs):
 			LCD4linux.xmlType01.value = False if xmlFind(1) == -1 else True
 			LCD4linux.xmlType02.value = False if xmlFind(2) == -1 else True
 			LCD4linux.xmlType03.value = False if xmlFind(3) == -1 else True
-			if (LCD4linux.LCDType1.value[0] != "5" and LCD4linux.LCDType2.value[0] != "5" and LCD4linux.LCDType3.value[0] != "5" and (xmlDelete(1) or xmlDelete(2) or xmlDelete(3))):
-				L4log("removed old Skindata")
-				xmlWrite()
+			if LCD4linux.LCDType1.value[0] != "5" and LCD4linux.LCDType2.value[0] != "5" and LCD4linux.LCDType3.value[0] != "5":
+				removed = any((xmlDelete(1), xmlDelete(2), xmlDelete(3)))
+				removed = xmlDeleteBaseData() or removed
+				if removed:
+					L4log("removed old Skindata")
+					xmlWrite()
 			xmlClear()
 		UpdateStatus(session)
 		if isfile(f"{LCD4bin}lcd4linux-start.sh"):
